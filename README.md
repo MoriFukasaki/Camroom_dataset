@@ -26,6 +26,10 @@ CamRoom tự xử lý video **sau khi cả ba bản gốc đã tải lên thành
 
 **Phòng chỉ giữ lượt gần nhất.** Bắt đầu lượt quay hoặc nhập bộ mới sẽ xóa video của lượt trước. Tải bản muốn giữ trước khi tiếp tục.
 
+## Chạy AutoBoxes trên máy cá nhân
+
+Kéo một video vào [legacy/AutoBoxes.cmd](legacy/AutoBoxes.cmd) trên Windows để vẽ khung và xuất MP4 cùng CSV vào `legacy/outputs/boxes/`. Với bộ ba camera đúng cấu hình mẫu, chạy `.\legacy\AutoBoxes.cmd --stitch` từ thư mục gốc. Xem [hướng dẫn AutoBoxes](legacy/README.md) để chuẩn bị model và video. Công cụ này chạy độc lập trên máy, không gửi video vào phòng CamRoom.
+
 ## Cấu hình YOLO
 
 Mặc định worker nhận diện mọi lớp với ngưỡng tin cậy 0.25. Để chỉ nhận diện người, xe đạp, ô tô và xe máy, đặt các biến sau trong môi trường của worker rồi khởi động lại khi tác vụ hiện tại đã xong.
@@ -117,4 +121,4 @@ npm run prove:integration
 
 Bài này dùng đúng cấu hình đã đo cho **bộ mẫu**, xuất 1 giây 30 FPS có YOLO, chạy đủ API upload → queue → worker → Python → upload thành phẩm → admin download và so SHA-256. Kết quả ở `verification/final-integrated.mp4`, báo cáo `verification/integration-report.json`. Cấu hình bộ mẫu không được áp mặc định cho video mới. Giới hạn 1 giây chỉ nằm trong script QA; worker bình thường xử lý toàn bộ phần thời gian chung. Không đặt `PROCESSING_TEST_SECONDS` khi dùng thật.
 
-Mã ghép và nhận diện đang chạy nằm trong [processor/pipeline.py](processor/pipeline.py). Xem [worker.mjs](worker.mjs) để biết cách nhận tác vụ và gửi kết quả. Tài liệu [CamRoom ban đầu](docs/CAMROOM-LEGACY.md) và mã Python trong `legacy/` được giữ để tham khảo.
+Mã ghép và nhận diện đang chạy nằm trong [processor/pipeline.py](processor/pipeline.py). Xem [worker.mjs](worker.mjs) để biết cách nhận tác vụ và gửi kết quả. Xem thêm [tài liệu CamRoom ban đầu](docs/CAMROOM-LEGACY.md).

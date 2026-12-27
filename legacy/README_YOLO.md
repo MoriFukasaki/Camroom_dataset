@@ -1,15 +1,25 @@
-# Luong YOLO rieng cho video panorama
+# Nhận diện trên video
 
-`main_yolo.py` doc video panorama da ghep va can bang rung trong `output1/panorama_stabilized_source.mp4`, chay YOLO tren tung frame, ve bounding box, roi xuat `output1/panorama_yolo.mp4`. Ma `main.py` va thu muc `outputs` khong thay doi. Nguon video dai 2402 frame, 30 fps; script se bao loi neu doc thieu frame.
-
-## Chay lai
-
-Can Python co `ultralytics`, `torch`, `opencv-python` va `ffmpeg`. Lan chay mau nay su dung Python tai `C:\Users\Mori\PycharmProjects\Xulyanh\.venv\Scripts\python.exe`; model duoc luu noi bo tai `models/yolov8s-worldv2.pt`.
+Chạy từ thư mục dự án. Mặc định dùng CPU, kích thước suy luận 960, ngưỡng 0.25 và các lớp người, xe đạp, ô tô, xe máy (0–3).
 
 ```powershell
-& 'C:\Users\Mori\PycharmProjects\Xulyanh\.venv\Scripts\python.exe' .\main_yolo.py
+.\AutoBoxes.cmd "D:\Videos\example.mp4" --seconds 1
+.\AutoBoxes.cmd --classes 0 --confidence 0.4
+.\AutoBoxes.cmd --stitch --classes all
 ```
 
-Mac dinh chi ve cac lop COCO `person`, `bicycle`, `car`, `motorcycle` (0, 1, 2, 3), nguong tin cay 0.25. De ve tat ca lop, them `--classes all`. Co the doi video dau vao bang `--input`, muc luu bang `--output`, do tin cay bang `--confidence`.
+Có thể thay `.\AutoBoxes.cmd` bằng `python auto_boxes.py`. Dùng `--model` để chỉ định tệp YOLO World cục bộ đáng tin cậy. Xem [YOLO World](https://docs.ultralytics.com/models/yolo-world/) và [điều khoản Ultralytics](https://www.ultralytics.com/license).
 
-File `output1/panorama_yolo.csv` luu tung box theo so frame, thoi gian, lop, do tin cay va toa do tren frame panorama cuoi. YOLO duoc chay sau khi ghep va can bang rung, nen box nam trong he toa do cua video xuat. Video nay khong co am thanh vi luong panorama goc cung khong co am thanh.
+## Môi trường
+
+Trình chạy tìm Python trong tệp riêng `.yolo-python` (một dòng đường dẫn đến trình thông dịch), `.venv-yolo`, môi trường hiện tại và `.venv`. Khi cần, nó tạo môi trường và cài các gói trong `requirements-yolo.txt`. Có thể chuẩn bị thủ công như sau.
+
+```powershell
+python -m venv .venv-yolo
+.\.venv-yolo\Scripts\python.exe -m pip install -r requirements-yolo.txt
+.\.venv-yolo\Scripts\python.exe main_yolo.py --input outputs/panorama.mp4 --output outputs/demo_boxes.mp4 --seconds 1
+```
+
+Lệnh trực tiếp hỗ trợ thêm `--threads` và `--image-size`. Chọn đích MP4 và CSV chưa tồn tại. FFmpeg lấy từ IMAGEIO_FFMPEG_EXE, PATH hoặc imageio-ffmpeg.
+
+CSV ghi frame từ 0, thời gian tính theo FPS, ID lớp, tên lớp, độ tin cậy và hai góc (x1, y1), (x2, y2) theo pixel trên video đầu vào. Dùng video có tốc độ khung hình cố định và kích thước chẵn để thời gian và mã hóa H.264 chính xác.

@@ -1,5 +1,7 @@
 """Stitch the new 1920x1080 three-camera recording in Cam 3, 2, 1 order."""
 import argparse
+from contextlib import ExitStack
+from tempfile import TemporaryFile, TemporaryDirectory
 import json
 import subprocess
 from pathlib import Path
@@ -9,14 +11,19 @@ import imageio_ffmpeg
 import numpy as np
 
 
+ROOT = Path(__file__).resolve().parent
+
+
 def args_parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--input-dir', type=Path, default=Path('inputs'))
-    p.add_argument('--config', type=Path, default=Path('configs/panorama.json'))
-    p.add_argument('--motion', type=Path, default=Path('configs/motion_keyframes.json'))
-    p.add_argument('--output', type=Path, default=Path('outputs/panorama.mp4'))
-    p.add_argument('--preview', type=Path, default=Path('outputs/preview.jpg'))
+    p.add_argument('--input-dir', type=Path, default=ROOT / Path('inputs'))
+    p.add_argument('--config', type=Path, default=ROOT / Path('configs/panorama.json'))
+    p.add_argument('--motion', type=Path, default=ROOT / Path('configs/motion_keyframes.json'))
+    p.add_argument('--output', type=Path, default=ROOT / Path('outputs/panorama.mp4'))
+    p.add_argument('--preview', type=Path, default=ROOT / Path('outputs/preview.jpg'))
     p.add_argument('--seconds', type=float, default=None)
+    p.add_argument('--camera-pattern', default=None,
+                   help='Input filename pattern, with {camera} replaced by 1, 2, or 3')
     return p.parse_args()
 
 
@@ -57,15 +64,17 @@ def sample_luts(caps, cfg, last_frames):
         positions = np.linspace(0, last_frames[cam], 7, dtype=int)
         for n in positions:
             warp = half_warp(read_frame(caps[cam], n), cfg, cam)
-            samples[cam].append(cv2.cvtColor(warp, cv2.COLOR_BGR2LAB))
+            patches = {}
+            x0, y0, _, _ = cfg['crop_half']
+            for key, (xa, ya, xb, yb) in cfg['color_patches_half'].items():
+                patch = warp[ya-y0:yb-y0:3, xa-x0:xb-x0:3]
+                patches[key] = cv2.cvtColor(patch, cv2.COLOR_BGR2LAB).reshape(-1, 3)
+            samples[cam].append(patches)
     x0, y0, _, _ = cfg['crop_half']
     lut = {2: np.tile(np.arange(256, dtype=np.uint8)[:, None], (1, 3))}
     for cam, key in ((3, '3-2'), (1, '2-1')):
-        xa, ya, xb, yb = cfg['color_patches_half'][key]
-        xa, xb, ya, yb = xa-x0, xb-x0, ya-y0, yb-y0
         def quantiles(which):
-            pixels = np.concatenate([im[ya:yb:3, xa:xb:3].reshape(-1, 3)
-                                     for im in samples[which]])
+            pixels = np.concatenate([sample[key] for sample in samples[which]])
             pixels = pixels[np.all(pixels > 0, axis=1)]
             return np.percentile(pixels, [10, 50, 90], axis=0)
         source, target = quantiles(cam), quantiles(2)
@@ -86,8 +95,7 @@ def sample_luts(caps, cfg, last_frames):
 
 def correct(frame, table):
     lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
-    for channel in range(3):
-        lab[:, :, channel] = cv2.LUT(lab[:, :, channel], table[:, channel])
+    lab = cv2.LUT(lab, table.reshape(256, 1, 3))
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 
@@ -186,31 +194,62 @@ class MotionAligner:
         return result
 
 
-def combine(warps, paths):
-    h, w = warps[2].shape[:2]
-    s32, s21 = paths
-    result = warps[2].copy()
-    weights = np.linspace(0, 1, 6, dtype=np.float32)[:, None]
-    # Six-pixel fade only at the cuts; wide blending would double people/trees.
-    for y in range(h):
-        first, second = int(s32[y]), int(s21[y])
-        result[y, :first-3] = warps[3][y, :first-3]
-        result[y, second+3:] = warps[1][y, second+3:]
-        result[y, first-3:first+3] = (
-            warps[3][y, first-3:first+3]*(1-weights) +
-            warps[2][y, first-3:first+3]*weights).astype(np.uint8)
-        result[y, second-3:second+3] = (
-            warps[2][y, second-3:second+3]*(1-weights) +
-            warps[1][y, second-3:second+3]*weights).astype(np.uint8)
-    return result
+class SeamBlender:
+    """Precompute masks and six-pixel fade indices for both fixed cuts."""
+
+    def __init__(self, size, paths):
+        width, height = size
+        x = np.arange(width)
+        self.rows = np.arange(height)[:, None]
+        self.weights = np.linspace(0, 1, 6, dtype=np.float32)[:, None]
+        left, right = (path.astype(np.int32)[:, None] for path in paths)
+        self.left_mask = (x < left - 3).astype(np.uint8)
+        self.right_mask = (x >= right + 3).astype(np.uint8)
+        self.cuts = [(3, 2, left + np.arange(-3, 3)),
+                     (2, 1, right + np.arange(-3, 3))]
+
+    def combine(self, warps):
+        result = warps[2].copy()
+        cv2.copyTo(warps[3], self.left_mask, result)
+        cv2.copyTo(warps[1], self.right_mask, result)
+        for a, b, columns in self.cuts:
+            index = self.rows, columns
+            result[index] = (warps[a][index] * (1 - self.weights)
+                             + warps[b][index] * self.weights)
+        return result
 
 
 def main():
     args = args_parser()
     cfg = json.loads(args.config.read_text(encoding='utf-8'))
-    caps = {i: cv2.VideoCapture(str(args.input_dir / f'Cam {i}.mp4')) for i in (3, 2, 1)}
+    if args.seconds is not None and args.seconds <= 0:
+        raise ValueError('--seconds must be positive')
+    pattern = args.camera_pattern
+    if pattern is None:
+        pattern = 'cam-{camera}.mp4'
+        if not all((args.input_dir / pattern.format(camera=i)).is_file() for i in (3, 2, 1)):
+            if all((args.input_dir / f'Cam {i}.mp4').is_file() for i in (3, 2, 1)):
+                pattern = 'Cam {camera}.mp4'
+    input_paths = {i: args.input_dir / pattern.format(camera=i) for i in (3, 2, 1)}
+    missing = [path for path in input_paths.values() if not path.is_file()]
+    if missing:
+        raise FileNotFoundError('Missing camera video(s): ' + ', '.join(map(str, missing)))
+    if len({path.resolve() for path in input_paths.values()}) != 3:
+        raise ValueError("Expected three distinct camera paths")
+    for target in (args.output, args.preview):
+        if target.exists():
+            raise FileExistsError(f"Choose another path to preserve {target}")
+    with ExitStack() as stack:
+        caps = {}
+        for cam, path in input_paths.items():
+            caps[cam] = cv2.VideoCapture(str(path))
+            stack.callback(caps[cam].release)
+        stitch(args, cfg, caps, stack)
+
+
+def stitch(args, cfg, caps, stack):
     if not all(cap.isOpened() for cap in caps.values()):
-        raise FileNotFoundError('Expected Cam 3.mp4, Cam 2.mp4, Cam 1.mp4')
+        raise RuntimeError('Could not open all camera videos: ')
     if any((int(c.get(3)), int(c.get(4))) != (1920, 1080) for c in caps.values()):
         raise ValueError('This calibration requires 1920x1080 inputs')
     last = {i: int(c.get(cv2.CAP_PROP_FRAME_COUNT))-1 for i, c in caps.items()}
@@ -242,12 +281,17 @@ def main():
     readers = {i: ClockReader(caps[i]) for i in (3, 2, 1)}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.preview.parent.mkdir(parents=True, exist_ok=True)
+    blender = SeamBlender(size, paths)
     ff = imageio_ffmpeg.get_ffmpeg_exe()
     command = [ff, '-y', '-hide_banner', '-loglevel', 'error', '-f', 'rawvideo',
                '-pix_fmt', 'bgr24', '-s', f'{size[0]}x{size[1]}', '-r', '30',
                '-i', '-', '-an', '-c:v', 'libx264', '-preset', 'veryfast',
                '-crf', '20', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(args.output)]
-    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    temp = stack.enter_context(TemporaryDirectory(dir=args.output.parent))
+    partial_output = Path(temp) / args.output.name
+    command[-1] = str(partial_output)
+    log = stack.enter_context(TemporaryFile())
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=log)
     try:
         for n in range(frame_count):
             frames = {i: correct(readers[i].at(n*1000/30), luts[i]) for i in (3, 2, 1)}
@@ -255,20 +299,27 @@ def main():
             matrices = {i: transform(cfg, i, half=False, alignment=alignments[i])
                         for i in (3, 2, 1)}
             warps = {i: cv2.warpPerspective(frames[i], matrices[i], size) for i in (3, 2, 1)}
-            output = combine(warps, paths)
+            output = blender.combine(warps)
             if n == 0:
-                cv2.imwrite(str(args.preview), output)
-            proc.stdin.write(output.tobytes())
+                if not cv2.imwrite(str(args.preview), output):
+                    raise OSError(f"Cannot write {args.preview}")
+            try:
+                proc.stdin.write(memoryview(output))
+            except BrokenPipeError as exc:
+                raise RuntimeError('FFmpeg stopped while encoding panorama') from exc
             if n % 300 == 0:
                 print(f'{n}/{frame_count} frames', flush=True)
-    finally:
-        for cap in caps.values():
-            cap.release()
         proc.stdin.close()
-        err = proc.stderr.read().decode(errors='replace')
         status = proc.wait()
-    if status:
-        raise RuntimeError(f'ffmpeg exit {status}: {err}')
+        if status:
+            log.seek(0)
+            raise RuntimeError(f"FFmpeg exit {status}: {log.read().decode(errors='replace')}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        proc.stdin.close()
+    partial_output.replace(args.output)
     print(f'Saved {args.output} ({frame_count/30:.2f} seconds)')
 
 

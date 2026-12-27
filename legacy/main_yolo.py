@@ -1,22 +1,17 @@
-"""Annotate a finished panorama with YOLO boxes; independent of main.py.
-
-Run with an environment that has ultralytics and torch installed. The default
-input is the full, translation-stabilized panorama copied into output1.
-"""
-
+"""Draw YOLO World boxes and export detections from a finished video."""
 import argparse
 import csv
 import os
+import math
 import shutil
+from contextlib import ExitStack
+from tempfile import TemporaryDirectory
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import cv2
-import torch
-os.environ.setdefault("YOLO_CONFIG_DIR", str(Path(__file__).resolve().parent / "output1" / ".yolo_config"))
-from ultralytics import YOLOWorld
 
 
 ROOT = Path(__file__).resolve().parent
@@ -25,14 +20,10 @@ COLORS = {0: (64, 220, 80), 1: (255, 190, 70), 2: (60, 165, 255), 3: (200, 100, 
 
 
 def ffmpeg_executable():
-    from_path = shutil.which("ffmpeg")
-    if from_path:
-        return from_path
-    binaries = ROOT / ".venv" / "Lib" / "site-packages" / "imageio_ffmpeg" / "binaries"
-    candidates = sorted(binaries.glob("ffmpeg*.exe"))
-    if candidates:
-        return str(candidates[0])
-    raise FileNotFoundError("ffmpeg not found in PATH or the project .venv")
+    if binary := os.getenv("IMAGEIO_FFMPEG_EXE") or shutil.which("ffmpeg"):
+        return binary
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
 
 
 def arguments():
@@ -40,10 +31,11 @@ def arguments():
     parser.add_argument("--input", type=Path, default=ROOT / "output1" / "panorama_stabilized_source.mp4")
     parser.add_argument("--output", type=Path, default=ROOT / "output1" / "panorama_yolo.mp4")
     parser.add_argument("--model", type=Path, default=ROOT / "models" / "yolov8s-worldv2.pt")
-    parser.add_argument("--classes", default="0,1,2,3", help="COCO class IDs; use 'all' for all classes")
+    parser.add_argument("--classes", default=",".join(map(str, DEFAULT_CLASSES)), help="COCO class IDs; use 'all' for all classes")
     parser.add_argument("--confidence", type=float, default=0.25)
     parser.add_argument("--image-size", type=int, default=960)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--seconds", type=float, help="Only process the first N seconds")
     return parser.parse_args()
 
 
@@ -70,11 +62,31 @@ def main():
             raise FileNotFoundError(path)
     if args.input.resolve() == args.output.resolve():
         raise ValueError("Input and output paths must differ")
+    if not 0 <= args.confidence <= 1 or args.image_size <= 0 or args.threads <= 0:
+        raise ValueError("confidence must be 0..1; image-size and threads must be positive")
+    if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
+        raise ValueError("--seconds must be finite and positive")
+    if args.output.suffix.lower() != ".mp4":
+        raise ValueError("Expected an MP4 output")
+    for target in (args.output, args.output.with_suffix(".csv")):
+        if target.exists():
+            raise FileExistsError(f"Choose another --output to preserve {target}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("YOLO_CONFIG_DIR", str(args.output.parent / ".yolo_config"))
-    torch.set_num_threads(max(1, args.threads))
+    os.environ.setdefault("YOLO_OFFLINE", "true")
+    import torch
+    from ultralytics import YOLOWorld
 
-    capture = cv2.VideoCapture(str(args.input))
+    torch.set_num_threads(args.threads)
+    with ExitStack() as stack:
+        capture = cv2.VideoCapture(str(args.input))
+        stack.callback(capture.release)
+        temp = stack.enter_context(TemporaryDirectory(dir=args.output.parent))
+        annotate(args, capture, YOLOWorld, Path(temp))
+
+
+def annotate(args, capture, model_type, temp):
+
     if not capture.isOpened():
         raise RuntimeError(f"Cannot open {args.input}")
     fps = capture.get(cv2.CAP_PROP_FPS)
@@ -83,13 +95,16 @@ def main():
     expected = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
     if fps <= 0 or width <= 0 or height <= 0:
         raise RuntimeError("Invalid video metadata")
-    model = YOLOWorld(str(args.model))
+    if args.seconds is not None:
+        limit = math.ceil(args.seconds * fps)
+        expected = min(expected, limit) if expected > 0 else limit
+    model = model_type(str(args.model))
     classes = None if args.classes.lower() == "all" else [int(v) for v in args.classes.split(",")]
 
-    partial_video = args.output.with_name(args.output.stem + ".partial.mp4")
+    partial_video = temp / "video.mp4"
     csv_path = args.output.with_suffix(".csv")
-    partial_csv = csv_path.with_name(csv_path.stem + ".partial.csv")
-    ffmpeg_log = args.output.with_suffix(".ffmpeg.log")
+    partial_csv = temp / "boxes.csv"
+    ffmpeg_log = temp / "encoder.log"
     command = [ffmpeg_executable(), "-hide_banner", "-loglevel", "error", "-y",
                "-f", "rawvideo", "-pixel_format", "bgr24", "-video_size", f"{width}x{height}",
                "-framerate", f"{fps:.8f}", "-i", "pipe:0", "-an", "-c:v", "libx264",
@@ -98,38 +113,35 @@ def main():
     start = time.monotonic()
     count = 0
     detections = 0
-    try:
-        with partial_csv.open("w", newline="", encoding="utf-8") as csv_file, ffmpeg_log.open("wb") as log_file:
-            writer = csv.writer(csv_file)
-            writer.writerow(("frame", "seconds", "class_id", "class", "confidence", "x1", "y1", "x2", "y2"))
-            encoder = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=log_file)
-            try:
-                while True:
-                    ok, frame = capture.read()
-                    if not ok:
-                        break
-                    result = model.predict(frame, imgsz=args.image_size, conf=args.confidence,
-                                           classes=classes, verbose=False, device="cpu")[0]
-                    detections += draw_boxes(frame, result, model.names, writer, count, fps)
-                    encoder.stdin.write(frame.tobytes())
-                    count += 1
-                    if count % 150 == 0:
-                        print(f"{count}/{expected} frames, {detections} boxes, {time.monotonic()-start:.0f}s", flush=True)
-                encoder.stdin.close()
-                if encoder.wait() != 0:
-                    raise RuntimeError(f"ffmpeg failed; see {ffmpeg_log}")
-            except BaseException:
-                if encoder.poll() is None:
-                    encoder.kill()
-                    encoder.wait()
-                raise
-        if expected and count != expected:
-            raise RuntimeError(f"Decoded {count} of {expected} expected frames")
-        partial_video.replace(args.output)
-        partial_csv.replace(csv_path)
-        print(f"DONE {args.output} | frames={count} fps={fps:.3f} boxes={detections} elapsed={time.monotonic()-start:.1f}s", flush=True)
-    finally:
-        capture.release()
+    with partial_csv.open("w", newline="", encoding="utf-8") as csv_file, ffmpeg_log.open("wb") as log_file:
+        writer = csv.writer(csv_file)
+        writer.writerow(("frame", "seconds", "class_id", "class", "confidence", "x1", "y1", "x2", "y2"))
+        encoder = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=log_file)
+        try:
+            while args.seconds is None or count < expected:
+                ok, frame = capture.read()
+                if not ok:
+                    break
+                result = model.predict(frame, imgsz=args.image_size, conf=args.confidence,
+                                       classes=classes, verbose=False, device="cpu")[0]
+                detections += draw_boxes(frame, result, model.names, writer, count, fps)
+                encoder.stdin.write(memoryview(frame))
+                count += 1
+                if count % 150 == 0:
+                    print(f"{count}/{expected} frames, {detections} boxes, {time.monotonic()-start:.0f}s", flush=True)
+            encoder.stdin.close()
+            if encoder.wait() != 0:
+                raise RuntimeError(ffmpeg_log.read_text(errors="replace") or "FFmpeg failed")
+        except BaseException:
+            if encoder.poll() is None:
+                encoder.kill()
+                encoder.wait()
+            raise
+    if not count or (expected > 0 and count != expected):
+        raise RuntimeError(f"Decoded {count} of {expected} expected frames")
+    partial_video.replace(args.output)
+    partial_csv.replace(csv_path)
+    print(f"DONE {args.output} | frames={count} fps={fps:.3f} boxes={detections} elapsed={time.monotonic()-start:.1f}s", flush=True)
 
 
 if __name__ == "__main__":
