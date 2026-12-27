@@ -1,4 +1,4 @@
 -r requirements.txt
 torch==2.15.0
 torchvision==0.29.2
-ultralytics==8.4.208
+ultralytics==8.4.255
