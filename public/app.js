@@ -526,7 +526,12 @@ setInterval(async()=>{
   try{
     const {jobs}=await api('processing/state',{});processingJob=jobs.find(x=>x.take===latestTake)||null;
     $('processing-panel').hidden=!processingJob;
-    if(processingJob){$('processing-status').textContent=processingJob.state+' · '+processingJob.message;$('processing-retry').hidden=hostId!==me.id||!['failed','needs_calibration'].includes(processingJob.state);$('processing-cancel').hidden=hostId!==me.id||['cancelled','completed'].includes(processingJob.state);$('manual-calibration').hidden=hostId!==me.id||!['needs_calibration','failed','waiting_inputs','queued'].includes(processingJob.state);}
+    if(processingJob){
+      const {state, report, message} = processingJob;
+      const summary = state === 'completed' && Number.isInteger(report?.boxes)
+        ? ` · ${report.boxes} lượt phát hiện trên ${report.frames} khung hình` : '';
+      $('processing-status').textContent = message + summary;
+      $('processing-retry').hidden=hostId!==me.id||!['failed','needs_calibration'].includes(processingJob.state);$('processing-cancel').hidden=hostId!==me.id||['cancelled','completed'].includes(processingJob.state);$('manual-calibration').hidden=hostId!==me.id||!['needs_calibration','failed','waiting_inputs','queued'].includes(processingJob.state);}
     updateRecordingUI();
     if(me.snapshotMode)for(const p of peers.values()){const image=latestSnapshots.get(p.slot);if(image)status(p.id,`Ảnh cách đây ${Math.max(0,Math.floor((Date.now()-image.receivedAt)/1000))} giây`,true);}
   }catch{}

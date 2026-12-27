@@ -1,5 +1,12 @@
 # Do an du phong — Quay 3 camera, ghép panorama và YOLO
 
+## Bounding box tự động
+
+Khi đủ ba bản ghi hoặc ba video nhập từ máy, worker nhận tác vụ, căn camera và chạy YOLO trên từng khung panorama. Nếu cần căn điểm thủ công, hãy hoàn tất bước đó trên web. Mục **Video thành phẩm** hiển thị tiến độ theo nhịp cập nhật của worker và tổng số lượt phát hiện khi hoàn tất. Một người xuất hiện trong nhiều khung hình có thể được đếm nhiều lần.
+
+Trên máy chạy worker, đặt trọng số tại `legacy/models/yolov8s-worldv2.pt`. Mặc định nhận diện mọi lớp với ngưỡng 0.25. Để chỉ nhận diện người, xe đạp, ô tô và xe máy, đặt `YOLO_CLASSES=0,1,2,3` và tùy chỉnh `YOLO_CONFIDENCE=0.25` trong môi trường worker. Khởi động lại worker sau khi đổi cấu hình và đợi tác vụ hiện tại hoàn thành trước khi khởi động lại. File CSV theo từng khung hình ở `data/worker/<job-id>/final.csv` trên máy xử lý. Web cung cấp video MP4 đã vẽ khung.
+
+
 Đẩy lên GitHub và cài trên máy bạn bè: xem [docs/GITHUB.md](docs/GITHUB.md). Cần Node 24 và Python 3.14; dependency Python trực tiếp được cố định theo môi trường đã thử. Video mẫu, model, môi trường ảo và secrets không nằm trong repo.
 
 Project tích hợp riêng. Hai project nguồn không bị sửa: web Camroom ở `demo-big-data/bui`, đồ án Python ở `Do an xu ly anh`. Thư mục `legacy/` là bản sao mã Python, cấu hình, model và toàn bộ video mẫu/kết quả cũ; không tự áp cấu hình cũ cho video quay mới. `.venv` và `.idea` có sẵn của project mới được giữ, không sao chép môi trường hoặc secrets từ nguồn.

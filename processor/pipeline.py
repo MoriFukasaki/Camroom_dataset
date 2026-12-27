@@ -128,25 +128,57 @@ class Composer:
             shared=masks[i]&masks[2];a=self.reference[i][shared].astype(float);b=self.reference[2][shared].astype(float)
             valid=(a.min(axis=1)>15)&(b.min(axis=1)>15)&(a.max(axis=1)<240)&(b.max(axis=1)<240)
             self.gains[i]=np.clip(np.median(b[valid],axis=0)/np.maximum(1,np.median(a[valid],axis=0)),.65,1.5) if valid.any() else np.ones(3)
+        # A fixed gain maps each channel value to the same byte on every frame.
+        self.tables = {i: np.clip(np.arange(256)[:, None, None] * self.gains[i],
+                                  0, 255).astype(np.uint8) for i in (3, 1)}
+        self.shared = {i: masks[i] & masks[2] for i in (3, 1)}
         self.crop=rectangular_crop(np.logical_or.reduce(list(masks.values())))
     def compose(self,frames):
         warps={i:cv2.warpPerspective(f,self.matrices[i],self.size) for i,f in frames.items()}
-        corrected={i:np.clip(f.astype(np.float32)*self.gains[i],0,255).astype(np.uint8) for i,f in warps.items()}
+        corrected = {i: cv2.LUT(warps[i], self.tables[i]) for i in (3, 1)}
+        corrected[2] = warps[2]
+        center_motion = cv2.absdiff(warps[2], self.reference[2]).max(axis=2) > 30
         result=corrected[2].copy();width=self.size[0];xx=np.arange(width)[None,:]
         for i in (3,1):
-            a,b=corrected[i],corrected[2];shared=self.masks[i]&self.masks[2]
+            a,b=corrected[i],corrected[2];shared=self.shared[i]
             small=lambda image:cv2.resize(image,None,fx=.5,fy=.5,interpolation=cv2.INTER_AREA)
-            motion=(cv2.absdiff(warps[i],self.reference[i]).max(axis=2)>30)|(cv2.absdiff(warps[2],self.reference[2]).max(axis=2)>30)
+            motion=(cv2.absdiff(warps[i],self.reference[i]).max(axis=2)>30)|center_motion
             motion=cv2.dilate(motion.astype(np.uint8),np.ones((15,15),np.uint8))
             path=seam_path(small(a),small(b),small(shared.astype(np.uint8))>.5,small(motion)>0,self.previous.get(i));self.previous[i]=path
             full=np.interp(np.arange(self.size[1])/2,np.arange(len(path)),path)*2
             weight=np.clip(((full[:,None]-xx) if i==3 else (xx-full[:,None]))/6+.5,0,1)
             weight=np.where(~self.masks[2]&self.masks[i],1,weight);weight=np.where(~self.masks[i],0,weight)
-            result=(result*(1-weight[:,:,None])+a*weight[:,:,None]).astype(np.uint8)
+            # Only the narrow seam needs floating point blending.
+            cv2.copyTo(a, (weight == 1).astype(np.uint8), result)
+            blend = (weight > 0) & (weight < 1)
+            alpha = weight[blend, None]
+            result[blend] = result[blend] * (1-alpha) + a[blend] * alpha
         x0,y0,x1,y1=self.crop;return result[y0:y1,x0:x1]
 
 
-def process(manifest,output,model_path,seconds=None,fps=30,detect=True):
+def annotate(frame, model, writer, index, fps, classes, confidence):
+    prediction = model.predict(frame, imgsz=960, conf=confidence, classes=classes,
+                               verbose=False, device='cpu')[0]
+    boxes = prediction.boxes.cpu().numpy()
+    height, width = frame.shape[:2]
+    colors = [(64, 220, 80), (255, 190, 70), (60, 165, 255), (200, 100, 255)]
+    for coords, score, category in zip(boxes.xyxy, boxes.conf, boxes.cls):
+        x1, y1, x2, y2 = map(int, coords)
+        label = model.names[int(category)]
+        color = colors[int(category) % len(colors)]
+        text = f'{label} {score:.2f}'
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        (tw, th), baseline = cv2.getTextSize(text, font, .55, 2)
+        left = max(0, min(x1, width - tw - 10))
+        top = max(0, min(y1 - th - baseline - 8, height - th - baseline - 8))
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
+        cv2.rectangle(frame, (left, top), (left+tw+10, top+th+baseline+8), color, -1)
+        cv2.putText(frame, text, (left+5, top+th+3), font, .55, (0, 0, 0), 2, cv2.LINE_AA)
+        writer.writerow([index, index/fps, label, float(score), x1, y1, x2, y2])
+    return len(boxes)
+
+
+def process(manifest,output,model_path,seconds=None,fps=30,detect=True,classes=None,confidence=.25):
     items=manifest['inputs'];slots=sorted(int(x['slot']) for x in items)
     if slots!=[1,2,3]:raise ValueError('Exactly slots 1, 2, 3 are required')
     start=max(float(x.get('actualStartedServerAt') or x.get('actualStartedAt') or 0) for x in items)
@@ -186,6 +218,8 @@ def process(manifest,output,model_path,seconds=None,fps=30,detect=True):
     output.with_suffix('.calibration.json').write_text(json.dumps({'metrics':metrics,'homographies':{str(i):m.tolist() for i,m in matrices.items()},'offsets':offsets},indent=2),encoding='utf-8')
     model=None
     if detect:
+        if not Path(model_path).is_file():
+            raise FileNotFoundError("Missing YOLO weights in legacy/models")
         import torch
         from ultralytics import YOLOWorld
         torch.set_num_threads(4);model=YOLOWorld(str(model_path))
@@ -204,14 +238,12 @@ def process(manifest,output,model_path,seconds=None,fps=30,detect=True):
                 if any(f is None for f in current.values()):raise RuntimeError('Source ended before expected synchronized duration')
                 frame=composer.compose(current)
                 if model is not None:
-                    prediction=model.predict(frame,imgsz=960,conf=.25,verbose=False,device='cpu')[0]
-                    for box in prediction.boxes:
-                        x1,y1,x2,y2=map(int,box.xyxy[0].tolist());label=model.names[int(box.cls[0])];confidence=float(box.conf[0]);boxes+=1
-                        cv2.rectangle(frame,(x1,y1),(x2,y2),(70,220,80),2);cv2.putText(frame,f'{label} {confidence:.2f}',(max(0,x1),max(18,y1-5)),cv2.FONT_HERSHEY_SIMPLEX,.55,(70,220,80),2)
-                        writer.writerow([n,n/fps,label,confidence,x1,y1,x2,y2])
+                    boxes += annotate(frame, model, writer, n, fps, classes, confidence)
                 if n==0:cv2.imwrite(str(output.with_suffix('.annotated.jpg')),frame)
-                encoder.stdin.write(frame.tobytes());done+=1
-                if n%30==0:emit('Đang ghép và nhận diện',frame=n,total=count)
+                encoder.stdin.write(memoryview(np.ascontiguousarray(frame)));done+=1
+                if done == 1 or done % fps == 0 or done == count:
+                    emit(f'Đang ghép và nhận diện · {done}/{count} khung hình · {boxes} lượt phát hiện',
+                         frame=done, total=count, boxes=boxes)
         encoder.stdin.close()
         if encoder.wait()!=0 or done==0:raise RuntimeError('FFmpeg failed or empty output')
         partial.replace(output)
@@ -229,9 +261,19 @@ def process(manifest,output,model_path,seconds=None,fps=30,detect=True):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--manifest',required=True,type=Path);parser.add_argument('--output',required=True,type=Path)
     parser.add_argument('--model',type=Path,default=Path(__file__).resolve().parents[1]/'legacy/models/yolov8s-worldv2.pt');parser.add_argument('--seconds',type=float);parser.add_argument('--fps',type=int,default=30);parser.add_argument('--no-detect',action='store_true',help='Geometry tests only; production always enables YOLO')
+    parser.add_argument('--classes', default=os.getenv('YOLO_CLASSES') or 'all')
+    parser.add_argument('--confidence', type=float, default=os.getenv('YOLO_CONFIDENCE') or '.25')
     args=parser.parse_args()
+    if not 0 <= args.confidence <= 1:
+        parser.error('YOLO_CONFIDENCE must be between 0 and 1')
+    classes = None
+    if args.classes.lower() != 'all':
+        values = [v.strip() for v in args.classes.split(',')]
+        if not all(v.isdecimal() for v in values):
+            parser.error('YOLO_CLASSES must be all or comma-separated class IDs')
+        classes = list(map(int, values))
     if not 1<=args.fps<=60:raise ValueError('FPS must be 1..60')
-    process(json.loads(args.manifest.read_text(encoding='utf-8-sig')),args.output,args.model,args.seconds,args.fps,not args.no_detect)
+    process(json.loads(args.manifest.read_text(encoding='utf-8-sig')),args.output,args.model,args.seconds,args.fps,not args.no_detect,classes,args.confidence)
 
 
 if __name__=='__main__':
