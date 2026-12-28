@@ -1,0 +1,217 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.2cm,headheight=15pt]{geometry}
+\usepackage{fontspec}
+\IfFontExistsTF{Times New Roman}{\setmainfont{Times New Roman}}{\setmainfont{TeX Gyre Termes}}
+\IfFontExistsTF{Arial}{\setsansfont{Arial}}{\setsansfont{TeX Gyre Heros}}
+\IfFontExistsTF{Consolas}{\setmonofont{Consolas}}{\setmonofont{Latin Modern Mono}}
+\usepackage{amsmath,amssymb,graphicx,booktabs,tabularx,array,enumitem,xcolor,fancyhdr,float}
+\usepackage[unicode,colorlinks=true,linkcolor=blue!45!black,urlcolor=blue!45!black]{hyperref}
+\usepackage{listings}
+\definecolor{accent}{HTML}{184B68}
+\definecolor{pale}{HTML}{F1F5F8}
+\pagestyle{fancy}\fancyhf{}\fancyhead[L]{\small\sffamily PANORAMA ĐA CAMERA}\fancyhead[R]{\small Báo cáo kỹ thuật}\fancyfoot[C]{\thepage}
+\setlength{\emergencystretch}{2em}
+\setlength{\parindent}{1.2em}\setlength{\parskip}{4pt}\renewcommand{\baselinestretch}{1.10}
+\setlist{itemsep=3pt,topsep=4pt,leftmargin=1.5em}
+\renewcommand{\contentsname}{Mục lục}\renewcommand{\figurename}{Hình}\renewcommand{\tablename}{Bảng}
+\lstset{basicstyle=\small\ttfamily,backgroundcolor=\color{pale},frame=single,rulecolor=\color{black!15},breaklines=true,columns=fullflexible,keepspaces=true,showstringspaces=false}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\rooma}{\texttt{67461932CAE9}}\newcommand{\roomb}{\texttt{D961A2692BE6}}
+\hypersetup{pdftitle={Hệ thống tạo panorama ổn định từ video đa camera},pdfauthor={Báo cáo kỹ thuật dự án}}
+\setcounter{tocdepth}{1}
+\begin{document}
+\begin{center}
+{\Large\sffamily\bfseries\color{accent} BÁO CÁO KỸ THUẬT}\par\vspace{0.4cm}
+{\LARGE\bfseries Hệ thống tự động tạo video panorama\\[5pt] ổn định từ nhiều camera}\par\vspace{0.35cm}
+{\large Căn chỉnh vùng chồng lấp, hòa ảnh và phát hiện người, ô tô}\par\vspace{0.25cm}
+{\small Phạm vi: mã nguồn dự án PyCharm \texttt{Do an xu ly anh}}\par
+\end{center}
+\vspace{0.25cm}
+\section*{Tóm tắt}
+Dự án nhận các video của một cụm camera cố định, tự xác định vùng nhìn chung, ước lượng chuyển động camera, căn chỉnh và hòa ảnh để tạo panorama, sau đó dùng YOLO World phát hiện người và phương tiện. Mục tiêu là để chương trình xử lý dữ liệu mới trong thư mục đầu vào mà không phải đo lại ma trận bằng tay cho từng bộ video.
+
+Báo cáo tập trung vào hai vấn đề đã gặp khi chạy thực tế: số khung hình do tệp khai báo khác với số khung có thể giải mã, và bộ so khớp kết luận thiếu vùng chồng lấp khi ảnh tham chiếu bị mất đặc trưng. Hai bộ dữ liệu thuộc \rooma{} và \roomb{} được chạy độc lập qua tham số \texttt{--input-dir}; dữ liệu đã khôi phục trong thư mục \texttt{inputs} của dự án được giữ nguyên và đối chiếu SHA-256.
+
+Kết quả: cả hai luồng hoàn thành ghép panorama và phát hiện đối tượng. Video của \rooma{} có 1.829 khung, dài 60,97 giây; video của \roomb{} có 2.087 khung, dài 69,57 giây. Toàn bộ bốn tệp MP4 được giải mã kiểm tra thành công. Bộ kiểm thử gồm 15 ca đều đạt. Kết quả này chứng minh luồng xử lý hoạt động với hai bộ thử, \textbf{không chứng minh mọi bố trí camera đều ghép được hoặc đường nối hoàn toàn vô hình}.
+
+\subsection*{Kết luận chính}
+\begin{itemize}
+\item Lỗi đầu tiên của \rooma{} xuất phát từ cách tạo và so khớp ảnh tham chiếu, không phải do đảo thứ tự camera hoặc hoàn toàn không có vùng nhìn chung.
+\item Ảnh sắc nét ở nhiều thời điểm, so khớp hai chiều và kiểm tra nhất quán theo thời gian giúp chấp nhận phép ghép có bằng chứng và từ chối phép ghép thiếu tin cậy.
+\item Sai khác góc nhìn, vật thể có chiều cao, che khuất và thời điểm bắt đầu chưa đồng bộ vẫn là những giới hạn quan trọng.
+\end{itemize}
+\noindent\textbf{Nguồn số liệu:} tệp kiểm chứng \texttt{verification.json} đi kèm gói báo cáo; dữ liệu là kết quả thực nghiệm của dự án, không phải số liệu mô phỏng hay chỉ tiêu độ chính xác được gán nhãn.
+\newpage
+\tableofcontents
+\vspace{0.4cm}
+\section{Bài toán và yêu cầu}
+Ba camera theo dõi các phần khác nhau của cùng một sân hoặc bãi đỗ xe. Quy ước bố trí theo chiều trái sang phải là CAM 3, CAM 2, CAM 1. Tên video xác định slot camera; thứ tự được kiểm tra thêm bằng vị trí hình học sau đăng ký ảnh. Hai camera ngoài cùng không nhất thiết phải nhìn thấy nhau, miễn mỗi camera có vùng nhìn chung đủ tin cậy với camera lân cận.
+
+Các yêu cầu gồm: tự đọc video, xử lý phần cuối không giải mã được, ổn định rung nhẹ, căn các vùng chồng lấp và tận dụng đặc trưng vạch sơn, cân sáng và màu, giảm độ lộ đường nối, cắt vùng không được phủ ảnh, và xuất video có bounding box cho người và ô tô. Khi không xác lập được phép ghép đáng tin cậy, chương trình phải báo lỗi thay vì dựng một ma trận thay thế không có bằng chứng.
+
+\section{Dữ liệu và cách tổ chức thử nghiệm}
+\begin{table}[H]\centering\small
+\caption{Hai bộ dữ liệu được thử độc lập}
+\begin{tabularx}{\linewidth}{lYY}\toprule
+Thuộc tính & \rooma & \roomb\\\midrule
+Số video & 3 & 3\\
+Hướng và kích thước nguồn & Dọc, $1080\times1920$ & Ngang, $1920\times1080$\\
+Tốc độ nguồn xấp xỉ & CAM 1: 15 FPS; CAM 2, 3: 30 FPS & Cả ba camera gần 30 FPS\\
+Thời lượng đầu ra chung & 60,97 giây & 69,57 giây\\
+Nguồn đầu vào & Thư mục tải xuống riêng của phòng & Thư mục tải xuống riêng của phòng\\\bottomrule
+\end{tabularx}
+\end{table}
+\noindent Tốc độ nguồn là giá trị xấp xỉ. Video đầu ra 30 FPS không tạo ra thêm thông tin chuyển động thực khi nguồn chỉ khoảng 15 FPS. Chương trình chọn khung nguồn theo timestamp; báo cáo không coi đó là nội suy chuyển động.
+
+Các tệp giữ nguyên tên tải xuống dạng \texttt{cam-01-<id>.mp4}. Bộ khám phá tệp nhận slot từ tên, từ chối hai tệp cùng slot và không tự trộn các phòng. Phép thử sử dụng thư mục nguồn riêng thay vì sao chép đè vào \texttt{inputs}. Cả ba tệp đầu vào gốc đã khôi phục trong dự án có SHA-256 không đổi sau kiểm thử.
+
+\section{Phân tích nguyên nhân lỗi}
+\subsection{Sai khác số khung hình khai báo và giải mã}
+Một số tệp khai báo nhiều khung hơn số khung OpenCV đọc được. Mã cũ dùng chỉ số cuối bằng \path{CAP_PROP_FRAME_COUNT} trừ 1, rồi seek trực tiếp đến đó. Với tệp khai báo 2.078 khung nhưng chỉ đọc được 2.077 khung, lần đọc chỉ số 2.077 thất bại.
+
+Cách xử lý đã sửa là quét phần video có thể đọc, kiểm tra timestamp tăng hợp lệ và lấy thời điểm cuối thực tế. Các sai khác nhỏ được cảnh báo; tệp rỗng, timestamp sai hoặc phần hụt lớn vẫn bị từ chối. Trong \rooma{}, cảnh báo ghi nhận CAM 3: 1.834 khai báo/1.833 đọc được; CAM 1: 908 khai báo/904 đọc được. Đây là vấn đề đầu vào/giải mã độc lập với bước so khớp ảnh. Chương trình không tuyên bố sửa các mẫu không đọc được và không chèn nội dung giả vào đuôi video.
+
+Với thời điểm cuối đọc được của camera $i$ là $t_i$, đoạn chung được giới hạn bởi
+\begin{equation}
+T=\min_i t_i,\qquad N=\lfloor TF\rfloor+1,
+\end{equation}
+trong đó $F$ là FPS đầu ra. Nếu người dùng giới hạn thời lượng, số khung còn được chặn theo giới hạn này. Độ dài tệp MP4 xấp xỉ $N/F$, có thể khác thời điểm khung cuối một chu kỳ khung hình.
+
+\subsection{Kết luận thiếu vùng chồng lấp do ảnh tham chiếu}
+Mã trước tạo ảnh trung vị từ các khung chưa được đăng ký chuyển động. Rung, dịch góc nhẹ hoặc vật thể chuyển động có thể làm mờ các góc và đường biên. Khi ảnh dọc bị thu nhỏ tới cạnh dài 800 pixel, phần chồng lấp còn ít chi tiết hơn.
+
+\begin{table}[H]\centering
+\caption{Tái hiện bộ so khớp cũ ở cùng độ phân giải trên \rooma}
+\begin{tabular}{lrr}\toprule
+Ảnh tham chiếu & CAM 3--2 & CAM 1--2\\\midrule
+Trung vị theo thời gian, chưa căn & 18 & 31\\
+Một khung sắc nét & 209 & 157\\\bottomrule
+\end{tabular}
+\end{table}
+Đây là số ứng viên qua phép thử tỷ lệ của bộ so khớp cũ, \textbf{không phải toàn bộ đều là inlier}. Ngưỡng cũ yêu cầu ít nhất 20 ứng viên nên cặp CAM 3--2 dừng sớm. Việc tăng mạnh số ứng viên khi đổi ảnh tham chiếu, cùng phép đăng ký đã được kiểm chứng ở bước sau, cho thấy lỗi do matching chứ không chứng minh thiếu vùng chồng lấp. Thứ tự vật lý CAM 3--2--1 vượt qua kiểm tra vị trí sau ghép.
+
+\section{Luồng xử lý tự động sau sửa}
+\subsection{Tham chiếu sắc nét và khử rung}
+Mỗi camera lấy một khung thực ở vùng giữa video làm tham chiếu. Các ảnh dùng để matching được giữ sắc nét, thay vì lấy trung vị trực tiếp của ảnh chưa căn. Optical flow được kiểm tra thuận/ngược để bỏ điểm theo dõi không nhất quán; mô hình affine một phần ước lượng quay, tịnh tiến và thay đổi tỷ lệ nhỏ. Chuyển động được làm mượt và nội suy theo thời gian.
+
+Gọi $S_i(t)$ là biến đổi đưa khung camera $i$ tại thời điểm $t$ về hệ tham chiếu của nó, $H_i$ là phép đăng ký camera vào panorama, và $C$ là dịch tọa độ sau cắt. Khung được chiếu theo
+\begin{equation}
+\widetilde{\mathbf{x}}_{\mathrm{out}}\sim C H_i S_i(t)\widetilde{\mathbf{x}}_i.
+\end{equation}
+Ký hiệu $\sim$ biểu diễn bằng nhau tới một hệ số trong tọa độ thuần nhất. Đây là mô hình ổn định cho cụm camera cố định rung nhẹ, không phải mô hình đầy đủ của camera di chuyển tự do.
+
+\subsection{Đăng ký ảnh và điều kiện chấp nhận}
+SIFT tìm mô tả cục bộ trên ảnh có cạnh dài tối đa ít nhất 1.280 pixel khi độ phân giải nguồn cho phép. Matching chạy độc lập với độ phân giải làm việc để dựng panorama. Các cặp phải qua phép thử tỷ lệ 0,75 và đồng thuận hai chiều.
+
+Homography được ước lượng bằng USAC/MAGSAC. Điều kiện gồm tối thiểu 20 inlier, tỷ lệ inlier ít nhất 0,20 và vùng phủ điểm ở cả hai ảnh đủ rộng. Mã kiểm tra thêm sai số tái chiếu, diện tích và tính lồi vùng ảnh đã chiếu, cực projective, cùng diện tích giao thực tế. Nếu mô hình similarity giải thích các điểm gần tốt bằng homography, chương trình ưu tiên similarity để giảm biến dạng không cần thiết.
+
+Các cặp điểm gần biên sáng, ít bão hòa và nằm ở phần dưới ảnh cung cấp bằng chứng liên quan vạch sơn. Chúng chỉ được tăng trọng số khi đã phù hợp với mô hình hình học, không được dùng để dựng vạch giả. Đặc trưng sáng có thể đến từ vật khác ngoài vạch sơn; chưa có bộ gán nhãn vạch đường chuyên biệt.
+
+Ba cặp khung ở các thời điểm khác nhau được đưa về cùng hệ tham chiếu ổn định. Cần ít nhất hai mô hình đồng thuận; sai khác trung vị dưới 8 pixel ở hệ phân tích trên các điểm lưới thuộc vùng chung được coi là hỗ trợ. Ngưỡng này không phải bảo đảm mọi pixel đều khớp. Mô hình chỉ đúng ở một khung, các ứng viên bất đồng hoặc không đủ vùng nhìn chung sẽ bị từ chối.
+
+\subsection{Cân màu, chọn đường nối và cắt khung}
+Mẫu màu trong vùng chồng lấp tạo hiệu chỉnh Lab có giới hạn. Hiệu chỉnh được truyền từ camera tham chiếu sang cả hai phía và giữ cố định để giảm nhấp nháy. Đường nối được chọn theo khác biệt ảnh, có phạt tại biên cấu trúc và một dải hòa hẹp. Đường nối cố định giúp ổn định theo thời gian, nhưng chưa chủ động tránh mọi người hoặc xe đang di chuyển.
+
+Mặt nạ phủ ảnh được xét qua các chuyển động camera đã lấy mẫu, co thêm biên an toàn rồi tìm hình chữ nhật nằm trong phần có ảnh. Không dùng sinh ảnh để lấp viền. Đổi lại, vùng nhìn có thể bị cắt nhiều; chuyển động bất thường giữa các mẫu vẫn có thể vượt biên an toàn.
+
+\section{Kết quả định lượng}
+\subsection{Chất lượng đăng ký ảnh}
+\begin{table}[H]\centering\small
+\caption{Mô hình được chấp nhận; sai số tính ở độ phân giải matching}
+\begin{tabular}{llrrrr}\toprule
+Phòng & Cặp & Ứng viên & Inlier & Sai số\footnotemark & Giao (\%)\\\midrule
+\rooma & 3--2 & 626 & 322 & 0,986 & 24,27\\
+\rooma & 1--2 & 471 & 274 & 1,067 & 26,40\\
+\roomb & 3--2 & 1.980 & 1.095 & 1,196 & 74,23\\
+\roomb & 1--2 & 2.143 & 1.390 & 1,016 & 75,99\\\bottomrule
+\end{tabular}
+\end{table}
+\footnotetext{Trung vị sai số tái chiếu của các inlier, đơn vị pixel ở ảnh matching có cạnh dài 1.280 pixel. Không phải sai số trên toàn bộ panorama hay độ chính xác bounding box.}
+Cả bốn mô hình đều là homography và đều có hỗ trợ từ ba thời điểm. Tỷ lệ giao là diện tích giao hình học chia cho diện tích nhỏ hơn trong hai vùng ảnh so sánh, không phải tỷ lệ mọi điểm cảnh được nhìn thấy đồng thời. Bộ \rooma{} có vùng chung ít hơn và nhạy hơn với parallax. Các số liệu này không đánh giá đầy đủ chất lượng cảm nhận của đường nối.
+
+\subsection{Tệp đầu ra và xác minh}
+\begin{table}[H]\centering\small
+\caption{Kết quả chạy đầy đủ, mỗi phòng có thư mục đầu ra riêng}
+\begin{tabularx}{\linewidth}{lYY}\toprule
+Chỉ tiêu & \rooma & \roomb\\\midrule
+Số khung & 1.829 & 2.087\\
+FPS đầu ra & 30 & 30\\
+Độ dài & 60,97 giây & 69,57 giây\\
+Kích thước & $1262\times696$ & $1190\times410$\\
+Giải mã toàn bộ panorama & Đạt & Đạt\\
+Giải mã toàn bộ video YOLO & Đạt & Đạt\\
+Khung lấy mẫu kiểm tra viền & 21 & 21\\
+Tỷ lệ pixel viền gần đen lớn nhất & 0 & 0\\
+Số quan sát lớp car & 42.957 & 46.206\\
+Số quan sát lớp person & 3.214 & 568\\\bottomrule
+\end{tabularx}
+\end{table}
+\textbf{Diễn giải:} ``pixel gần đen'' được xác định khi giá trị lớn nhất của ba kênh nhỏ hơn 3, xét dải viền rộng 2 pixel trên 21 khung lấy mẫu. Giá trị 0 không phải chứng nhận mọi khung đều không có lỗi viền. Số quan sát YOLO là tổng box qua nhiều khung, \textbf{không phải số xe/người duy nhất}. Chưa có nhãn chuẩn để tính precision, recall hay mAP. Không thể suy ra độ chính xác phát hiện từ việc video giải mã thành công.
+
+\section{Minh họa kết quả tự động}
+\begin{figure}[H]\centering
+\includegraphics[width=.94\linewidth]{figures/room-a.jpg}
+\caption{Khung giữa video có box của \rooma. Có vùng nhìn chung thực, nhưng cấu trúc tòa nhà và cây vẫn có thể lệch tại đường nối.}
+\end{figure}
+\begin{figure}[H]\centering
+\includegraphics[width=.94\linewidth]{figures/room-b.jpg}
+\caption{Khung giữa video có box của \roomb. Vùng chồng lấp rộng hơn; phần nhìn ngoại vi được cắt để tránh vùng không phủ ảnh.}
+\end{figure}
+Hai hình là khung trích từ video do mã dự án tự xuất. Chúng không được chỉnh điểm ghép hay vẽ lại cảnh bằng tay để tạo kết quả báo cáo. Hình minh họa không thay thế việc xem chuyển động, rung và người đi qua đường nối trong toàn bộ video.
+
+\section{Kiểm thử và bảo toàn dữ liệu}
+Bộ kiểm thử có 15 ca đạt, bao gồm các nhóm sau:
+\begin{enumerate}
+\item Khám phá tên camera, số camera thay đổi và từ chối slot trùng.
+\item Phục hồi dịch chuyển đã biết từ ảnh sinh kiểm thử, không dùng ma trận của bộ quay thực.
+\item Từ chối ảnh không có kết cấu chung và các ảnh có kết cấu nhưng không liên quan.
+\item Không chấp nhận một mẫu khớp đơn lẻ; từ chối mô hình bất đồng theo thời gian.
+\item Kiểm tra nội suy chuyển động, vùng cắt hợp lệ và lỗi tràn số trong chi phí đường nối.
+\item Xử lý đuôi thiếu một hoặc bốn khung; từ chối tệp rỗng, timestamp sai, FPS sai hoặc hụt dữ liệu lớn.
+\end{enumerate}
+Ngoài kiểm thử đơn vị, hai phòng được chạy riêng qua cùng chương trình, từ đọc nguồn đến MP4 có YOLO. FFmpeg giải mã toàn bộ cả panorama lẫn video có box để kiểm tra tính toàn vẹn. SHA-256 của ba tệp trong \texttt{inputs} được so trước/sau và không đổi. Thử nghiệm chỉ đọc các thư mục tải xuống, không sao chép đè lên đầu vào đã khôi phục.
+
+\section{Hướng dẫn chạy và khả năng tái lập}
+Chạy từ thư mục dự án PyCharm. Lệnh cho từng phòng:
+\begin{lstlisting}
+.\AutoBoxes.cmd --input-dir "C:\Users\Mori\Downloads\67461932CAE9"
+.\AutoBoxes.cmd --input-dir "C:\Users\Mori\Downloads\D961A2692BE6"
+\end{lstlisting}
+Có thể thay bằng trình thông dịch và runner trực tiếp:
+\begin{lstlisting}
+.\.venv\Scripts\python.exe auto_boxes.py --stitch --input-dir "D:\Recordings"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+\end{lstlisting}
+Mỗi lần chạy tạo thư mục riêng dưới \texttt{outputs/boxes/}, gồm \texttt{panorama.mp4}, \texttt{preview.jpg}, \path{panorama.report.json}, \texttt{boxes.mp4} và \texttt{boxes.csv}. Báo cáo xác minh trong gói này ghi lại các thư mục thực tế của hai lần chạy đã kiểm tra.
+
+Mặc định cạnh dài ảnh phân tích panorama là 800 pixel; matching được thực hiện riêng ở độ phân giải cao hơn khi nguồn cho phép. Vì vậy kích thước đầu ra có thể nhỏ hơn nguồn. Dùng \texttt{--analysis-size 1280} để tăng kích thước làm việc, đổi lại tốn CPU và bộ nhớ hơn. Tăng kích thước không loại bỏ parallax hay khôi phục chi tiết vốn không có ở nguồn.
+
+Luồng tự động không đọc ma trận và motion keyframe dành riêng cho bộ quay cũ trong \texttt{configs}. Chế độ cũ chỉ chạy khi yêu cầu \texttt{--legacy} rõ ràng. Video dùng model YOLO World cục bộ; bước xử lý này không tải video lên Neon hay một dịch vụ đám mây.
+
+\section{Giới hạn và hướng phát triển}
+\subsection{Những giới hạn chưa được giải quyết}
+\begin{itemize}
+\item \textbf{Parallax và vật thể có chiều cao:} một phép chiếu không thể đồng thời căn đúng mặt sân, ngọn cây, tòa nhà và nóc xe khi tâm camera khác nhau. Méo cục bộ và đường nối vẫn có thể xuất hiện.
+\item \textbf{Người qua vùng nối:} đường nối cố định chưa phối hợp với tracking đa camera. Người có thể bị lặp, cắt hoặc mất do che khuất; vẽ box sau ghép không sửa được phần người đã bị mất.
+\item \textbf{Đồng bộ thời gian:} chương trình giả định các nguồn cùng thời điểm bắt đầu. Chọn theo timestamp xử lý được FPS khác nhau nhưng không tự tìm lệch thời gian thực, không khử clock drift và không dùng đồng bộ phần cứng.
+\item \textbf{Rung mạnh và rolling shutter:} mô hình chuyển động nhẹ không bao quát pan lớn, đổi zoom, cảnh cắt hay biến dạng theo hàng quét. Khử rung cũng không sửa được mờ chuyển động đã ghi trong nguồn.
+\item \textbf{Cân sáng:} hiệu chỉnh cố định giúp ổn định theo thời gian nhưng không xử lý triệt để auto-exposure thay đổi giữa clip, phản xạ, bóng cây hay chênh dải động.
+\item \textbf{Khả năng tổng quát:} mã tự suy ra tham số cho dữ liệu mới, nhưng hai phòng thử không đại diện mọi bố trí. Các trường hợp thiếu vùng chung hoặc mô hình bất ổn phải dừng, không được coi việc xuất tệp bằng mọi giá là thành công.
+\end{itemize}
+\subsection{Hướng phát triển có thể đánh giá tiếp}
+Ưu tiên tiếp theo là ước lượng lệch thời gian từ chuyển động chung; đánh giá vạch đường bằng mô hình phát hiện đường chuyên biệt; đường nối có nhận biết và tracking người/phương tiện; và lưới biến dạng có ràng buộc bảo toàn hình dạng. Mỗi hướng cần kiểm tra cả tính nhất quán theo thời gian lẫn nguy cơ làm sai hình học đối tượng. Đây là các đề xuất, \textbf{chưa phải chức năng đã hoàn thành}.
+
+\section{Kết luận}
+Lỗi matching trên \rooma{} đã được tái hiện và sửa trong mã dự án. Hai phòng đều có vùng nhìn chung đủ bằng chứng ở thứ tự camera mong đợi; không cần chế tạo phép ghép hay chỉnh video bằng tay để vượt lỗi. Luồng đã hoàn thành đọc nguồn, căn chỉnh tự động, ổn định rung, hòa ảnh, cắt khung và phát hiện người/ô tô, đồng thời giữ nguyên đầu vào gốc của dự án.
+
+Kết quả thử nghiệm xác nhận tính vận hành của luồng trên các tài sản được kiểm tra. Chất lượng đường nối và độ chính xác phát hiện vẫn có giới hạn; các cảnh có hình học không phù hợp phải được báo lỗi hoặc đánh giá lại, thay vì che giấu sai số bằng một đầu ra không đáng tin cậy.
+
+\section*{Tài liệu và bằng chứng kèm theo}
+\addcontentsline{toc}{section}{Tài liệu và bằng chứng kèm theo}
+\begin{enumerate}
+\item \texttt{verification.json}: tổng hợp kết quả chạy riêng hai phòng, metrics căn ảnh, xác minh giải mã, số quan sát lớp và bảo toàn đầu vào.
+\item Mã dự án: \texttt{automatic\_panorama.py}, \texttt{auto\_boxes.py}, \texttt{main.py}, \texttt{main\_yolo.py}.
+\item Kiểm thử: \texttt{tests/test\_automatic\_panorama.py} và \texttt{tests/test\_readable\_duration.py}.
+\item Tái hiện nguyên nhân: \texttt{old-median-vs-sharp.json}, ghi số ứng viên matching trên ảnh trung vị và ảnh sắc nét ở cùng độ phân giải.
+\end{enumerate}
+\end{document}

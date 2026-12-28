@@ -1,0 +1,156 @@
+{
+  "rooms": {
+    "67461932CAE9": {
+      "room": "67461932CAE9",
+      "panorama": {
+        "frames": 1829,
+        "fps": 30.0,
+        "width": 1262,
+        "height": 696,
+        "bytes": 25886189
+      },
+      "fullDecode": "PASS",
+      "maxNearBlackEdgeFraction": 0.0,
+      "sampledFrames": 21,
+      "alignment": {
+        "3": {
+          "targetCoverage": 0.12092043189118294,
+          "overlapFraction": 0.24273540920681425,
+          "matches": 626,
+          "inliers": 322,
+          "coverage": 0.10870645658096792,
+          "medianError": 0.9864814281463623,
+          "whiteMarkingMatches": 53,
+          "model": "homography",
+          "sampleIndex": 0,
+          "matchingMaxDimension": 1280,
+          "temporalSupport": 3,
+          "temporalErrorsAnalysisPixels": [
+            6.96988582611084,
+            3.74471378326416
+          ],
+          "failedSamples": []
+        },
+        "1": {
+          "targetCoverage": 0.12793014434476743,
+          "overlapFraction": 0.2640433586968316,
+          "matches": 471,
+          "inliers": 274,
+          "coverage": 0.13647522170711568,
+          "medianError": 1.0670033693313599,
+          "whiteMarkingMatches": 102,
+          "model": "homography",
+          "sampleIndex": 0,
+          "matchingMaxDimension": 1280,
+          "temporalSupport": 3,
+          "temporalErrorsAnalysisPixels": [
+            0.9621512293815613,
+            0.9294366836547852
+          ],
+          "failedSamples": []
+        }
+      },
+      "sourceFiles": {
+        "1": "C:\\Users\\Mori\\Downloads\\67461932CAE9\\cam-01-a56db8bdd125897ce424efbdb8f12f53.mp4",
+        "2": "C:\\Users\\Mori\\Downloads\\67461932CAE9\\cam-02-355f0f9a49aa8e86152a1691c9774f3a.mp4",
+        "3": "C:\\Users\\Mori\\Downloads\\67461932CAE9\\cam-03-96814ec8f0d06a092f942afe7faaefa7.mp4"
+      },
+      "annotated": {
+        "frames": 1829,
+        "fps": 30.0,
+        "width": 1262,
+        "height": 696,
+        "bytes": 24728573
+      },
+      "annotatedFullDecode": "PASS",
+      "classObservations": {
+        "car": 42957,
+        "person": 3214,
+        "motorcycle": 5
+      },
+      "outputFolder": "C:\\Users\\Mori\\PycharmProjects\\Do an xu ly anh\\outputs\\boxes\\20261228-162036-pgu_dltn"
+    },
+    "D961A2692BE6": {
+      "room": "D961A2692BE6",
+      "panorama": {
+        "frames": 2087,
+        "fps": 30.0,
+        "width": 1190,
+        "height": 410,
+        "bytes": 18409523
+      },
+      "fullDecode": "PASS",
+      "maxNearBlackEdgeFraction": 0.0,
+      "sampledFrames": 21,
+      "alignment": {
+        "3": {
+          "targetCoverage": 0.6150119537979536,
+          "overlapFraction": 0.7423180474175347,
+          "matches": 1980,
+          "inliers": 1095,
+          "coverage": 0.5209823542728972,
+          "medianError": 1.1955902576446533,
+          "whiteMarkingMatches": 388,
+          "model": "homography",
+          "sampleIndex": 0,
+          "matchingMaxDimension": 1280,
+          "temporalSupport": 3,
+          "temporalErrorsAnalysisPixels": [
+            0.4484705626964569,
+            0.8686017990112305
+          ],
+          "failedSamples": []
+        },
+        "1": {
+          "targetCoverage": 0.6320313098409178,
+          "overlapFraction": 0.7598954264322917,
+          "matches": 2143,
+          "inliers": 1390,
+          "coverage": 0.6170646280499921,
+          "medianError": 1.0162129402160645,
+          "whiteMarkingMatches": 445,
+          "model": "homography",
+          "sampleIndex": 0,
+          "matchingMaxDimension": 1280,
+          "temporalSupport": 3,
+          "temporalErrorsAnalysisPixels": [
+            0.38360756635665894,
+            0.9413173794746399
+          ],
+          "failedSamples": []
+        }
+      },
+      "sourceFiles": {
+        "1": "C:\\Users\\Mori\\Downloads\\D961A2692BE6\\cam-01-0c67bc1e56f84625ed8d68fadbece6b2.mp4",
+        "2": "C:\\Users\\Mori\\Downloads\\D961A2692BE6\\cam-02-f98973547699f8631434c1e9e7a07506.mp4",
+        "3": "C:\\Users\\Mori\\Downloads\\D961A2692BE6\\cam-03-e587c357ae7cedf648349d7bab47401a.mp4"
+      },
+      "annotated": {
+        "frames": 2087,
+        "fps": 30.0,
+        "width": 1190,
+        "height": 410,
+        "bytes": 19561791
+      },
+      "annotatedFullDecode": "PASS",
+      "classObservations": {
+        "car": 46206,
+        "motorcycle": 1009,
+        "person": 568
+      },
+      "outputFolder": "C:\\Users\\Mori\\PycharmProjects\\Do an xu ly anh\\outputs\\boxes\\20261228-162036-1oitvo9a"
+    }
+  },
+  "restoredInputsUnchanged": true,
+  "tests": 15,
+  "oldMatcherComparison": {
+    "median": {
+      "3-2": 18,
+      "1-2": 31
+    },
+    "sharp": {
+      "3-2": 209,
+      "1-2": 157
+    }
+  }
+}
